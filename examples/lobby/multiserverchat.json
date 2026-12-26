@@ -1,0 +1,14 @@
+{
+  "ServerName": "Lobby",
+  "Peers": [
+    "survival",
+    "fun"
+  ],
+  "ChatFormat": "[c/f44242:({0})] {1}",
+  "JoinFormat": "[c/f44242:({0})] {1} has joined.",
+  "LeaveFormat": "[c/f44242:({0})] {1} has left.",
+  "SendChat": true,
+  "SendJoinLeave": false,
+  "DisplayChat": true,
+  "DisplayJoinLeave": false
+}

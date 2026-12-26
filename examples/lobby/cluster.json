@@ -1,0 +1,19 @@
+{
+  "serverId": "lobby",
+  "listenPort": 19710,
+  "displayName": "Lobby",
+  "peers": [
+    {
+      "serverId": "fun",
+      "endpoint": "http://127.0.0.1:19711/v1/cluster/notifications",
+      "sendTokenEnvironmentVariable": "VEGA_LOBBY_TO_FUN",
+      "receiveTokenEnvironmentVariable": "VEGA_FUN_TO_LOBBY"
+    },
+    {
+      "serverId": "survival",
+      "endpoint": "http://127.0.0.1:19712/v1/cluster/notifications",
+      "sendTokenEnvironmentVariable": "VEGA_LOBBY_TO_SURVIVAL",
+      "receiveTokenEnvironmentVariable": "VEGA_SURVIVAL_TO_LOBBY"
+    }
+  ]
+}

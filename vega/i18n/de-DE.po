@@ -1,0 +1,11 @@
+msgid "Could not load multiserverchat.json. The previous settings are still active."
+msgstr "multiserverchat.json konnte nicht geladen werden. Die bisherigen Einstellungen bleiben gültig."
+
+msgid "Settings reloaded. Chat relay is inactive."
+msgstr "Einstellungen neu geladen. Die Chatweiterleitung ist inaktiv."
+
+msgid "Settings reloaded. Some peers are missing from cluster.json."
+msgstr "Einstellungen neu geladen. Einige Server fehlen in cluster.json."
+
+msgid "MultiServerChat settings reloaded."
+msgstr "Einstellungen für MultiServerChat neu geladen."
