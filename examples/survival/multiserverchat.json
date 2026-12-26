@@ -3,12 +3,5 @@
   "Peers": [
     "fun",
     "lobby"
-  ],
-  "ChatFormat": "[c/f44242:({0})] {1}",
-  "JoinFormat": "[c/f44242:({0})] {1} has joined.",
-  "LeaveFormat": "[c/f44242:({0})] {1} has left.",
-  "SendChat": true,
-  "SendJoinLeave": true,
-  "DisplayChat": true,
-  "DisplayJoinLeave": true
+  ]
 }

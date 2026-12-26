@@ -24,10 +24,11 @@ var style = settings with { ChatFormat = "{{{0}}} {1}" };
 Check(style.Validate() is null && style.Chat("srv", "One", "Привет!", null)?.Text == "{Survival} One: Привет!", "escaped braces");
 
 var chat = settings.Chat("survival", "One", "こんにちは {0}", new ChatColor(1, 2, 3))!;
-Check(chat.Text == "[Survival] One: こんにちは {0}" && chat.Color == new ChatColor(1, 2, 3) && !chat.JoinLeave, "chat");
+Check(chat.Text == "[c/f44242:(Survival)] One: こんにちは {0}" && chat.Color == new ChatColor(1, 2, 3) && !chat.JoinLeave, "chat");
 var presence = settings.Presence("srv", "One", true)!;
-Check(presence.Text == "[Survival] One has joined." && presence.JoinLeave && presence.Color == new ChatColor(255, 255, 0), "join");
-Check(defaults.Presence("survival", "One", false)?.Text == "[survival] One has left.", "leave and server id fallback");
+Check(presence.Text == "[c/f44242:(Survival)] One has joined." && presence.JoinLeave && presence.Color == new ChatColor(255, 255, 0), "join");
+Check(defaults.Presence("survival", "One", false)?.Text == "[c/f44242:(survival)] One has left.", "leave and server id fallback");
+Check((settings with { LeaveFormat = "[{0}] {1} ушёл." }).Presence("srv", "One", false)?.Text == "[Survival] One ушёл.", "override");
 Check(!defaults.CanDisplay("fun", chat) && !defaults.CanSend("fun", false), "deny by default");
 Check(!settings.CanDisplay("Fun", chat) && !settings.CanSend("build", false), "exact peer allowlist");
 foreach (var text in new[] { null!, " ", "a\0b", "x\ny", "\u2028", "a\u2029b", new string('x', 1537) })

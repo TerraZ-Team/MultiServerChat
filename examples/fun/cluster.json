@@ -1,17 +1,18 @@
 {
+  "transport": "pipe",
   "serverId": "fun",
-  "listenPort": 19711,
   "displayName": "Fun",
+  "role": "Game",
   "peers": [
     {
       "serverId": "lobby",
-      "endpoint": "http://127.0.0.1:19710/v1/cluster/notifications",
+      "role": "Lobby",
       "sendTokenEnvironmentVariable": "VEGA_FUN_TO_LOBBY",
       "receiveTokenEnvironmentVariable": "VEGA_LOBBY_TO_FUN"
     },
     {
       "serverId": "survival",
-      "endpoint": "http://127.0.0.1:19712/v1/cluster/notifications",
+      "role": "Game",
       "sendTokenEnvironmentVariable": "VEGA_FUN_TO_SURVIVAL",
       "receiveTokenEnvironmentVariable": "VEGA_SURVIVAL_TO_FUN"
     }

@@ -7,11 +7,13 @@ namespace MultiServerChat;
 
 internal sealed record RelaySettings
 {
+    private const string DefaultFormat = "[c/f44242:({0})] {1}";
+
     public string ServerName { get; init; } = "";
     public string[] Peers { get; init; } = [];
-    public string ChatFormat { get; init; } = "[{0}] {1}";
-    public string JoinFormat { get; init; } = "[{0}] {1} has joined.";
-    public string LeaveFormat { get; init; } = "[{0}] {1} has left.";
+    public string ChatFormat { get; init; } = DefaultFormat;
+    public string JoinFormat { get; init; } = DefaultFormat + " has joined.";
+    public string LeaveFormat { get; init; } = DefaultFormat + " has left.";
     public bool SendChat { get; init; } = true;
     public bool SendJoinLeave { get; init; } = true;
     public bool DisplayChat { get; init; } = true;

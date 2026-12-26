@@ -1,4 +1,4 @@
-"""Three disposable Vega servers and synthetic Terraria329 clients. Windows only."""
+"""Three Vega processes communicating via named pipes. Synthetic Terraria329 clients on loopback."""
 import argparse
 import json
 import os
@@ -116,27 +116,30 @@ def write(path, value):
 
 
 class Server:
-    def __init__(self, name, port, cluster_port):
-        self.name, self.port, self.cluster_port = name, port, cluster_port
+    def __init__(self, name, port, prefix):
+        self.name, self.port = name, port
+        self.server_id = prefix + name.lower()
         self.password = secrets.token_hex(15)
 
     @contextmanager
-    def start(self, root, dist, fixture, servers, keys):
+    def start(self, root, args, servers, keys):
         root.mkdir()
         for name in ["libs", "runtimes"]:
-            shutil.copytree(dist / name, root / name)
-        for f in dist.glob("Vega.Server.*"):
+            shutil.copytree(args.dist / name, root / name)
+        if args.cluster_dll is not None:
+            shutil.copyfile(args.cluster_dll, root / "libs/Vega.Cluster.dll")
+        for f in args.dist.glob("Vega.Server.*"):
             shutil.copyfile(f, root / f.name)
         plugins = root / "ServerPlugins"
         plugins.mkdir()
-        for f in (dist / "ServerPlugins").glob("Vega.Modules.*.dll"):
+        for f in (args.dist / "ServerPlugins").glob("Vega.Modules.*.dll"):
             shutil.copyfile(f, plugins / f.name)
         dll = Path(__file__).resolve().parent.parent / "vega/bin/Release/net11.0/MultiServerChat.dll"
         shutil.copyfile(dll, plugins / dll.name)
         (root / "Worlds").mkdir()
         (root / "Save").mkdir()
         world = root / "Worlds/fixture.wld"
-        shutil.copyfile(fixture, world)
+        shutil.copyfile(args.world, world)
         config = root / "config"
         config.mkdir()
         write(config / "modules.json", dict(enabled=True, debounceMilliseconds=750, startupTimeoutMilliseconds=5000,
@@ -147,18 +150,25 @@ class Server:
               connectionStringEnvironmentVariable="MSC_FIXTURE_UNUSED", busyTimeoutMilliseconds=5000))
         template = Path(__file__).resolve().parent.parent / "examples" / self.name.lower()
         cluster = json.loads((template / "cluster.json").read_text(encoding="utf8"))
-        cluster["listenPort"] = self.cluster_port
+        assert cluster["transport"] == "pipe" and "listenPort" not in cluster
+        assert cluster["serverId"] == self.name.lower()
+        cluster["serverId"] = self.server_id
+        node_keys = {}
         for peer in cluster["peers"]:
-            other = servers[peer["serverId"]]
-            peer["endpoint"] = f"http://127.0.0.1:{other.cluster_port}/v1/cluster/notifications"
+            assert "endpoint" not in peer
+            peer["serverId"] = servers[peer["serverId"]].server_id
+            for field in ("sendTokenEnvironmentVariable", "receiveTokenEnvironmentVariable"):
+                key = peer[field]
+                node_keys[key] = keys[key]
         write(config / "cluster.json", cluster)
         self.file = config / "plugins/MultiServerChat/multiserverchat.json"
         self.file.parent.mkdir(parents=True)
         self.settings = json.loads((template / "multiserverchat.json").read_text(encoding="utf8"))
+        self.settings["Peers"] = [servers[name].server_id for name in self.settings["Peers"]]
         write(self.file, self.settings)
         env = {k: v for k, v in os.environ.items()
                if k.upper() in {"PATH", "DOTNET_ROOT", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA"}}
-        env.update(keys, VEGA_DEFAULT_CULTURE="en-US")
+        env.update(node_keys, VEGA_DEFAULT_CULTURE="en-US")
         self.output = root / "out.txt"
         with self.output.open("wb") as out:
             proc = subprocess.Popen([
@@ -204,16 +214,17 @@ class Server:
 
 def run(args):
     with ExitStack() as ports:
-        sockets = [ports.enter_context(socket.socket()) for _ in range(6)]
+        sockets = [ports.enter_context(socket.socket()) for _ in range(3)]
         for sock in sockets:
             sock.bind(("127.0.0.1", 0))
-        a, b, c, d, e, f = [s.getsockname()[1] for s in sockets]
-    first, second, third = Server("Survival", a, b), Server("Fun", c, d), Server("Lobby", e, f)
+        a, b, c = [s.getsockname()[1] for s in sockets]
+    prefix = "msc-fixture-" + secrets.token_hex(6) + "-"
+    first, second, third = Server("Survival", a, prefix), Server("Fun", b, prefix), Server("Lobby", c, prefix)
     servers = {s.name.lower(): s for s in [first, second, third]}
     keys = {f"VEGA_{x}_TO_{y}".upper(): secrets.token_hex(32) for x in servers for y in servers if x != y}
     with tempfile.TemporaryDirectory(prefix="msc-fixture-") as folder, ExitStack() as stack:
         for current in servers.values():
-            stack.enter_context(current.start(Path(folder) / current.name, args.dist, args.world, servers, keys))
+            stack.enter_context(current.start(Path(folder) / current.name, args, servers, keys))
         for current in servers.values():
             current.ready()
         one = Client(first, "OneFixture")
@@ -233,11 +244,40 @@ def run(args):
         two.send("Hello")
         one.expect("[c/f44242:(Fun)] TwoFixture: Hello", forbidden=["(Survival)] OneFixture:", "(Fun)] TwoFixture: /help"])
         lobby.expect("[c/f44242:(Fun)] TwoFixture: Hello", forbidden=["TwoFixture has joined."])
+        # Release the listener, test the surviving path, then reuse the same named pipe and secrets.
+        lobby.sock.close()
+        third.command("exit-nosave")
+        assert third.proc.wait(timeout=15) == 0
+        one.send("LobbyOffline")
+        two.expect("(Survival)] OneFixture: LobbyOffline")
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            restarted = Server("Lobby", unused.getsockname()[1], prefix)
+        stack.enter_context(restarted.start(Path(folder) / "Restart", args, servers, keys))
+        restarted.ready()
+        lobby = Client(restarted, "ReturnFixture")
+        stack.callback(lobby.sock.close)
+        one.send("BackOnline")
+        lobby.expect("(Survival)] OneFixture: BackOnline", forbidden=["LobbyOffline"])
+        lobby.send("ChannelRestored")
+        one.expect("(Lobby)] ReturnFixture: ChannelRestored", forbidden=["ReturnFixture has joined."])
+        first.settings["Peers"] = [third.server_id]
+        write(first.file, first.settings)
+        first.command("msc_reload")
+        time.sleep(1)
+        one.send("OnlyLobby")
+        lobby.expect("(Survival)] OneFixture: OnlyLobby")
+        two.send("SkipSurvival")
+        lobby.expect("(Fun)] TwoFixture: SkipSurvival")
+        lobby.send("Checkpoint")
+        one.expect("(Lobby)] ReturnFixture: Checkpoint", forbidden=["SkipSurvival"])
+        two.expect("(Lobby)] ReturnFixture: Checkpoint", forbidden=["OnlyLobby"])
+        first.settings["Peers"] = [second.server_id, third.server_id]
         first.settings["DisplayChat"] = False
         write(first.file, first.settings)
         first.command("msc_reload")
         time.sleep(1)
-        assert "MultiServerChat settings reloaded." in first.log()
+        assert first.log().count("MultiServerChat settings reloaded.") >= 2
         two.send("NoRelay")
         time.sleep(.5)
         two.sock.close()
@@ -251,19 +291,20 @@ def run(args):
         assert "The previous settings are still active." in first.log()
         second_client = Client(second, "ThreeFixture")
         stack.callback(second_client.sock.close)
-        one.expect("[c/f44242:(Fun)] ThreeFixture has joined.", forbidden=["LobbyFixture has left."])
+        one.expect("[c/f44242:(Fun)] ThreeFixture has joined.", forbidden=["ReturnFixture has left."])
         second_client.send("StillDisabled")
         time.sleep(.5)
         second_client.sock.close()
         one.expect("[c/f44242:(Fun)] ThreeFixture has left.", forbidden=["StillDisabled"])
-        assert all("[Error] plugin:MultiServerChat" not in s.log() for s in servers.values())
-        print("PASS: three servers, Unicode, chat in all directions, filtered join/leave, no echo or command relay, reload and validation")
+        assert all("[Error] plugin:MultiServerChat" not in s.log() for s in [*servers.values(), restarted])
+        print("PASS: three pipe servers, Unicode, all directions, join/leave, no echo or commands, peer restart, filtering, reload, validation")
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run without -O to keep assertions enabled.")
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("dist", type=Path, help="Fresh Windows Vega distribution")
+    parser.add_argument("dist", type=Path, help="Fresh Windows Vega distribution with named-pipe cluster support")
     parser.add_argument("world", type=Path, help="Disposable test WLD")
+    parser.add_argument("--cluster-dll", type=Path, help="Use a matching local Vega.Cluster.dll inside test copies")
     run(parser.parse_args())
