@@ -21,10 +21,10 @@ foreach (string format in new[] { "{0,1000000}", "{2}", "{x}", "{{}", "}", "{0:x
     Check((settings with { JoinFormat = format }).Validate() is not null, "invalid format");
 Check((settings with { ServerName = "Lobby\n" }).Validate() is not null, "invalid server name");
 var style = settings with { ChatFormat = "{{{0}}} {1}" };
-Check(style.Validate() is null && style.Chat("srv", "One", "Привет!", null)?.Text == "{Survival} One: Привет!", "escaped braces");
+Check(style.Validate() is null && style.Chat("srv", "One: Привет!", null)?.Text == "{Survival} One: Привет!", "escaped braces");
 
-var chat = settings.Chat("survival", "One", "こんにちは {0}", new ChatColor(1, 2, 3))!;
-Check(chat.Text == "[c/f44242:(Survival)] One: こんにちは {0}" && chat.Color == new ChatColor(1, 2, 3) && !chat.JoinLeave, "chat");
+var chat = settings.Chat("survival", "[VIP]One!: こんにちは {0}", new ChatColor(1, 2, 3))!;
+Check(chat.Text == "[c/f44242:(Survival)] [VIP]One!: こんにちは {0}" && chat.Color == new ChatColor(1, 2, 3) && !chat.JoinLeave, "chat");
 var presence = settings.Presence("srv", "One", true)!;
 Check(presence.Text == "[c/f44242:(Survival)] One has joined." && presence.JoinLeave && presence.Color == new ChatColor(255, 255, 0), "join");
 Check(defaults.Presence("survival", "One", false)?.Text == "[c/f44242:(survival)] One has left.", "leave and server id fallback");
@@ -34,9 +34,9 @@ Check(!settings.CanDisplay("Fun", chat) && !settings.CanSend("build", false), "e
 foreach (var text in new[] { null!, " ", "a\0b", "x\ny", "\u2028", "a\u2029b", new string('x', 1537) })
 {
     Check(!settings.CanDisplay("fun", chat with { Text = text }), "unsafe incoming message");
-    Check(settings.Chat("srv", "One", text, null) is null, "unsafe outgoing message");
+    Check(settings.Chat("srv", text, null) is null, "unsafe outgoing message");
 }
-Check(settings.Chat("srv", "One", new string('x', 1536), null) is null, "limit after formatting");
+Check(settings.Chat("srv", new string('x', 1536), null) is null, "limit after formatting");
 var worst = chat with { Text = new string('\u0300', 1536) };
 var bytes = JsonSerializer.SerializeToUtf8Bytes(worst, JsonSerializerOptions.Web);
 Check(bytes.Length < PluginClusterNotification.MaximumPayloadBytes &&
@@ -50,7 +50,7 @@ for (int i = 0; i < 16; i++)
         SendChat = (i & 1) != 0, SendJoinLeave = (i & 2) != 0,
         DisplayChat = (i & 4) != 0, DisplayJoinLeave = (i & 8) != 0
     };
-    Check((flags.Chat("srv", "One", "Hi", null) is not null) == flags.SendChat &&
+    Check((flags.Chat("srv", "Hi", null) is not null) == flags.SendChat &&
           flags.CanSend("fun", false) == flags.SendChat, "send chat switch");
     Check((flags.Presence("srv", "One", true) is not null) == flags.SendJoinLeave &&
           flags.CanSend("fun", true) == flags.SendJoinLeave, "send presence switch");
@@ -71,7 +71,7 @@ var outbox = new PeerOutbox(work =>
 {
     sent.Add(line.Text);
     if (line.Text == "2") throw new IOException();
-    return ValueTask.FromResult(line.Text != "3");
+    return ValueTask.FromResult(line.Text != "3" ? ClusterDeliveryStatus.Delivered : ClusterDeliveryStatus.Rejected);
 }, () => dropped++);
 Check(!outbox.TryEnqueue(chat) && workers.Count == 0, "full SDK work quota");
 admit = true;
@@ -85,4 +85,31 @@ Check(sent.Count == 32 && workers.Count == 0, "retirement drops pending work");
 Check(outbox.TryEnqueue(chat), "queue recovery");
 await workers.Dequeue()(CancellationToken.None);
 Check(sent.Last() == chat.Text, "delivery after transient failure");
+var attempts = new List<RelayMessage>();
+var retry = new PeerOutbox(job => { workers.Enqueue(job); return true; }, (message, _) =>
+{
+    attempts.Add(message);
+    return ValueTask.FromResult(attempts.Count switch
+    {
+        1 => ClusterDeliveryStatus.Unavailable,
+        2 => ClusterDeliveryStatus.TimedOut,
+        3 => ClusterDeliveryStatus.Duplicate,
+        _ => ClusterDeliveryStatus.Delivered
+    });
+}, () => throw new Exception("Unexpected drop"));
+Check(retry.TryEnqueue(chat) && retry.TryEnqueue(presence), "restart admission");
+await workers.Dequeue()(CancellationToken.None);
+Check(chat.Id != Guid.Empty && chat.Id != presence.Id && attempts.Select(m => m.Id)
+    .SequenceEqual(new[] { chat.Id, chat.Id, chat.Id, presence.Id }), "stable ID and FIFO across retries");
+Check(attempts[2].AgeMs >= 450 && attempts[3].AgeMs >= attempts[2].AgeMs - 50, "queue age");
+Check(attempts[2].VisibleTo(0, 10_000) && !attempts[2].VisibleTo(9_950, 10_000), "no backlog to later arrivals");
+Check(!(chat with { AgeMs = -1 }).VisibleTo(0, 100) &&
+      !(chat with { AgeMs = PeerOutbox.LifetimeMs }).VisibleTo(0, 100_000), "age bounds");
+using var stop = new CancellationTokenSource();
+attempts.Clear();
+Check(retry.TryEnqueue(chat) && retry.TryEnqueue(presence), "retirement during retry");
+var draining = workers.Dequeue()(stop.Token);
+stop.Cancel();
+await draining;
+Check(attempts.Count == 1, "cancellation during backoff");
 Console.WriteLine($"PASS: {checks} checks");

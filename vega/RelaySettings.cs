@@ -53,9 +53,9 @@ internal sealed record RelaySettings
         (message.JoinLeave ? DisplayJoinLeave : DisplayChat) &&
         Peers.Contains(peer, StringComparer.Ordinal) && RelayMessage.IsLine(message.Text);
 
-    internal RelayMessage? Chat(string localId, string name, string body, ChatColor? color) =>
-        SendChat && RelayMessage.IsLine(body) && RelayMessage.IsLine(name)
-            ? Format(localId, ChatFormat, $"{name}: {body}", false, color ?? new(255, 255, 255)) : null;
+    internal RelayMessage? Chat(string localId, string? line, ChatColor? color) =>
+        SendChat && line is not null && RelayMessage.IsLine(line)
+            ? Format(localId, ChatFormat, line, false, color ?? new(255, 255, 255)) : null;
 
     internal RelayMessage? Presence(string localId, string name, bool joined) =>
         SendJoinLeave && RelayMessage.IsLine(name)
@@ -64,7 +64,7 @@ internal sealed record RelaySettings
     private RelayMessage? Format(string localId, string format, string value, bool presence, ChatColor color)
     {
         var text = string.Format(CultureInfo.InvariantCulture, format, ServerName.Length > 0 ? ServerName : localId, value);
-        return RelayMessage.IsLine(text) ? new(text, presence, color) : null;
+        return RelayMessage.IsLine(text) ? new(text, presence, color) { Id = Guid.NewGuid() } : null;
     }
 }
 
@@ -73,6 +73,13 @@ internal sealed record RelayMessage(
     [property: JsonRequired] bool JoinLeave,
     [property: JsonRequired] ChatColor Color)
 {
+    // Optional for peers still running the previous wire format.
+    public Guid Id { get; init; }
+    public int AgeMs { get; init; }
+
+    internal bool VisibleTo(long enteredAt, long receivedAt) =>
+        AgeMs is >= 0 and < PeerOutbox.LifetimeMs && receivedAt - enteredAt >= AgeMs;
+
     // Under the cluster's 16 KiB limit even when JSON escapes each character as a Unicode literal.
     internal static bool IsLine(string? text) =>
         text is { Length: <= 1536 } && !string.IsNullOrWhiteSpace(text) &&

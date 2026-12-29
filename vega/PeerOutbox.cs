@@ -1,11 +1,15 @@
+using Vega.Contracts.Cluster;
+
 namespace MultiServerChat;
 
 // A slow or unavailable peer must not hold up chat on another one.
 internal sealed class PeerOutbox(
     Func<Func<CancellationToken, ValueTask>, bool> schedule,
-    Func<RelayMessage, CancellationToken, ValueTask<bool>> deliver,
+    Func<RelayMessage, CancellationToken, ValueTask<ClusterDeliveryStatus>> deliver,
     Action warn)
 {
+    // Long enough for a local process restart. Work remains bounded per destination.
+    internal const int LifetimeMs = 45_000;
     private readonly Lock gate = new();
     private readonly Queue<(RelayMessage Message, long Started)> pending = new();
     private bool draining;
@@ -42,9 +46,24 @@ internal sealed class PeerOutbox(
 
             try
             {
-                if (Environment.TickCount64 - item.Started > 5000 ||
-                    !await deliver(item.Message, token).ConfigureAwait(false))
-                    warn();
+                int backoff = 200;
+                while (true)
+                {
+                    long age = Environment.TickCount64 - item.Started;
+                    if (age >= LifetimeMs) { warn(); break; }
+                    var message = age == 0 ? item.Message : item.Message with { AgeMs = (int)age };
+                    var status = await deliver(message, token).ConfigureAwait(false);
+                    if (status is ClusterDeliveryStatus.Delivered or ClusterDeliveryStatus.Duplicate) break;
+                    if (status is not (ClusterDeliveryStatus.Unavailable or ClusterDeliveryStatus.TimedOut or ClusterDeliveryStatus.Failed))
+                    {
+                        warn();
+                        break;
+                    }
+                    long remaining = LifetimeMs - (Environment.TickCount64 - item.Started);
+                    if (remaining <= 0) { warn(); break; }
+                    await Task.Delay((int)Math.Min(remaining, backoff), token).ConfigureAwait(false);
+                    backoff = Math.Min(backoff * 2, 2000);
+                }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {

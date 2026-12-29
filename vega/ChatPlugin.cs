@@ -13,9 +13,10 @@ namespace MultiServerChat;
 public sealed class ChatPlugin : VegaPlugin
 {
     public override VegaModuleDescriptor Descriptor { get; } =
-        new("MultiServerChat", "2.0.0", ["Vega.PluginSdk"]);
+        new("MultiServerChat", "2.1.1", ["Vega.PluginSdk"]);
 
-    private readonly HashSet<PlayerSessionId> entered = [];
+    private readonly Dictionary<PlayerSessionId, long> entered = [];
+    private readonly Dictionary<string, Guid> lastReceived = new(StringComparer.Ordinal);
     private readonly Dictionary<string, PeerOutbox> peers = new(StringComparer.Ordinal);
     private IPluginConfig<RelaySettings> settings = null!;
     private string localId = "";
@@ -39,8 +40,8 @@ public sealed class ChatPlugin : VegaPlugin
                 work => Tasks.TryRunIo(work, "msc-send"),
                 async (message, token) =>
                 {
-                    if (!settings.Current.CanSend(peer.Value, message.JoinLeave)) return true;
-                    return (await topic.SendAsync(peer, message, token).ConfigureAwait(false)).IsDelivered;
+                    if (!settings.Current.CanSend(peer.Value, message.JoinLeave)) return ClusterDeliveryStatus.Rejected;
+                    return (await topic.SendAsync(peer, message, token).ConfigureAwait(false)).Status;
                 }, WarnDropped));
         }
 
@@ -56,7 +57,7 @@ public sealed class ChatPlugin : VegaPlugin
                 foreach (var player in Players.Snapshots)
                     if (player.WorldId == World.Current && player.SessionId is { } id &&
                         player.Connection?.LoginPhase == ConnectionLoginPhase.FullyConnected)
-                        entered.Add(id);
+                        entered.TryAdd(id, Environment.TickCount64);
             }, "msc-existing");
             return ValueTask.CompletedTask;
         });
@@ -66,14 +67,14 @@ public sealed class ChatPlugin : VegaPlugin
     {
         var config = settings.Current;
         if (!config.SendChat || config.Peers.Length == 0 || observation.RecipientCount == 0 ||
-            !Players.TryGetSession(observation.PlayerId, observation.SessionId, observation.WorldId, out var sender))
+            !Players.TryGetSession(observation.PlayerId, observation.SessionId, observation.WorldId, out _))
             return;
-        Relay(config, config.Chat(localId, sender.Name, observation.Content, observation.Color));
+        Relay(config, config.Chat(localId, observation.FormattedText, observation.Color));
     }
 
     private void OnEntered(PluginPlayer player)
     {
-        if (player.WorldId != World.Current || player.SessionId is not { } id || !entered.Add(id)) return;
+        if (player.WorldId != World.Current || player.SessionId is not { } id || !entered.TryAdd(id, Environment.TickCount64)) return;
         var config = settings.Current;
         Relay(config, config.Presence(localId, player.Name, joined: true));
     }
@@ -98,11 +99,19 @@ public sealed class ChatPlugin : VegaPlugin
         var sender = envelope.Sender.Value;
         var message = envelope.Payload;
         if (token.IsCancellationRequested || !settings.Current.CanDisplay(sender, message)) return ValueTask.CompletedTask;
+        long receivedAt = Environment.TickCount64;
         if (!Tasks.Post(() =>
         {
             if (!settings.Current.CanDisplay(sender, message)) return;
+            // Each peer sends strictly in order. A lost acknowledgement may repeat the head.
+            if (message.Id != Guid.Empty)
+            {
+                if (lastReceived.GetValueOrDefault(sender) == message.Id) return;
+                lastReceived[sender] = message.Id;
+            }
             foreach (var player in Players.Online)
-                if (player.WorldId == World.Current)
+                if (player.WorldId == World.Current && player.SessionId is { } id &&
+                    entered.TryGetValue(id, out var since) && message.VisibleTo(since, receivedAt))
                     player.SendMessage(message.Text, message.Color);
         }, "msc-receive"))
             WarnDropped();
