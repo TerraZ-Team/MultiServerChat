@@ -66,7 +66,7 @@ public sealed class ChatPlugin : VegaPlugin
     private void OnChat(PublicChatAcceptedObservation observation)
     {
         var config = settings.Current;
-        if (!config.SendChat || config.Peers.Length == 0 || observation.RecipientCount == 0 ||
+        if (observation.RoomLocal || !config.SendChat || config.Peers.Length == 0 || observation.RecipientCount == 0 ||
             !Players.TryGetSession(observation.PlayerId, observation.SessionId, observation.WorldId, out _))
             return;
         Relay(config, config.Chat(localId, observation.FormattedText, observation.Color));
@@ -111,7 +111,8 @@ public sealed class ChatPlugin : VegaPlugin
             }
             foreach (var player in Players.Online)
                 if (player.WorldId == World.Current && player.SessionId is { } id &&
-                    entered.TryGetValue(id, out var since) && message.VisibleTo(since, receivedAt))
+                    entered.TryGetValue(id, out var since) && message.VisibleTo(since, receivedAt) &&
+                    (message.JoinLeave || Sandboxes.UsesSharedChat(player.Observer)))
                     player.SendMessage(message.Text, message.Color);
         }, "msc-receive"))
             WarnDropped();
